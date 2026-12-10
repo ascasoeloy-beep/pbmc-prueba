@@ -1,0 +1,270 @@
+---
+title: "Tutorial PBMC 3k with Seurat v5"
+author: "Eloy Ascaso"
+date: "2026-12-09"
+format:
+  html:
+    toc: true
+    embed-resources: true
+---
+
+## 1. Data loading and creation of the Seurat object
+
+```{r}
+#| label: load-libraries
+library(dplyr)
+library(Seurat)
+library(patchwork)
+```
+
+```{r}
+#| label: create-seurat-object
+pbmc <- Read10X(data.dir = "data/filtered_gene_bc_matrices/hg19/") |>
+  CreateSeuratObject(
+    project = "pbmc3k",
+    min.cells = 3,
+    min.features = 200
+  )
+
+pbmc
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Assay (pbmc[["RNA"]]):** Creates the primary RNA assay (class Assay5) containing 13,714 features (genes) across 2,700 samples (cells).
+* **Layer (counts):** Creates only the counts layer (pbmc[["RNA"]]$counts), storing the raw, unnormalized UMI count matrix.
+* **Metadata (pbmc@meta.data):** Initializes the cell-level metadata table with three automatic columns: orig.ident, nCount_RNA, and nFeature_RNA.
+
+## 2. QC and Selecting Cells for Further Analysis
+
+```{r}
+#| label: qc-metrics
+pbmc[["percent.mt"]] <- PercentageFeatureSet(pbmc, pattern = "^MT-")
+
+head(pbmc@meta.data, 5)
+```
+
+```{r}
+#| label: qc-plots
+VlnPlot(pbmc, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+
+plot1 <- FeatureScatter(pbmc, feature1 = "nCount_RNA", feature2 = "percent.mt")
+plot2 <- FeatureScatter(pbmc, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+plot1 + plot2
+```
+
+```{r}
+#| label: qc-filter
+pbmc <- pbmc |>
+  subset(subset = nFeature_RNA > 200 & nFeature_RNA < 2500 & percent.mt < 5)
+
+pbmc
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Metadata (pbmc@meta.data):** PercentageFeatureSet() adds a new percent.mt column with the percentage of mitochondrial counts per cell. Then, subset() removes low-quality cells and doublets (rows in meta.data), reducing the total cell count from 2,700 to 2,638.
+* **Layer (counts):** subset() filters out the columns corresponding to discarded cells in pbmc[["RNA"]]$counts, keeping only the 2,638 passing cells while counts remains the sole layer in the RNA assay.
+
+## 3. Normalizing the Data
+
+```{r}
+#| label: normalize-data
+pbmc <- pbmc |>
+  NormalizeData(normalization.method = "LogNormalize", scale.factor = 1e4)
+
+Layers(pbmc[["RNA"]])
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Layer (data):** NormalizeData() creates a new layer named dats inside pbmc[["RNA"]] (pbmc[["RNA"]]$data) containing log-normalized expression values, while keeping the raw counts layer intact.
+
+## 4. Identification of Highly Variable Features
+
+```{r}
+#| label: variable-features
+pbmc <- pbmc |>
+  FindVariableFeatures(selection.method = "vst", nfeatures = 2000)
+
+top10 <- pbmc |>
+  VariableFeatures() |>
+  head(10)
+
+plot1 <- VariableFeaturePlot(pbmc)
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = FALSE)
+plot1 + plot2
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Assay metadata (VariableFeatures(pbmc)):** FindVariableFeatures() does not alter any expression layers (counts or data). Instead, it computes mean-variance metrics per gene (stored in the RNA assay's feature metadata) and registers the top 2,000 highly variable genes in VariableFeatures(pbmc).
+
+## 5. Scaling the Data
+
+```{r}
+#| label: scale-data
+all.genes <- rownames(pbmc)
+
+pbmc <- pbmc |>
+  ScaleData(features = all.genes)
+
+Layers(pbmc[["RNA"]])
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Layer (scale.data):** ScaleData() creates the third layer inside pbmc[["RNA"]] (active assay) (pbmc[["RNA"]]$scale.data), storing a dense matrix where each gene is centered to mean 0 and scaled to variance 1 across cells (here computed across all 13,714 genes via features = all.genes), while counts and data remain unchanged.
+
+## 6. Perform Linear Dimensional Reduction (PCA)
+
+```{r}
+#| label: run-pca
+pbmc <- pbmc |>
+  RunPCA(features = VariableFeatures(object = pbmc))
+
+print(pbmc[["pca"]], dims = 1:5, nfeatures = 5)
+```
+
+```{r}
+#| label: pca-plots
+VizDimLoadings(pbmc, dims = 1:2, reduction = "pca")
+DimPlot(pbmc, reduction = "pca") + NoLegend()
+```
+
+```{r}
+#| label: pca-heatmaps
+DimHeatmap(pbmc, dims = 1, cells = 500, balanced = TRUE)
+DimHeatmap(pbmc, dims = 1:15, cells = 500, balanced = TRUE)
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Reductions (pbmc[["pca"]] / pbmc@reductions$pca):** RunPCA() reads the scale.data layer for the 2,000 variable features and adds a new DimReduc object named pca to pbmc@reductions, storing cell embeddings (cell coordinates in PC space), feature loadings (gene weights per PC), and standard deviations. No expression layers in pbmc[["RNA"]] are modified.
+
+## 7. Determine the Dimensionality of the Dataset
+
+```{r}
+#| label: elbow-plot
+ElbowPlot(pbmc)
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **No slots or layers modified:** ElbowPlot() only reads the standard deviations stored inside pbmc[["pca"]] to render the variance ranking plot; the pbmc object itself remains unchanged.
+
+## 8. Cluster the Cells
+
+```{r}
+#| label: cluster-cells
+pbmc <- pbmc |>
+  FindNeighbors(dims = 1:10) |>
+  FindClusters(resolution = 0.5)
+
+head(Idents(pbmc), 5)
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Graphs (pbmc@graphs):** FindNeighbors() uses the first 10 PCs from pbmc[["pca"]] to compute two cell-cell graph matrices stored in pbmc@graphs: RNA_nn (K-nearest neighbors) and RNA_snn (shared nearest neighbors).
+* **Metadata (pbmc@meta.data) & Active Identities (Idents(pbmc)):** FindClusters() partitions the RNA_snn graph using the Louvain algorithm into 9 communities (clusters 0–8), adding the columns RNA_snn_res.0.5 and seurat_clusters to pbmc@meta.data and setting the active cell identities (Idents(pbmc)) to these cluster assignments.
+
+## 9. Run Non-Linear Dimensional Reduction (UMAP)
+
+```{r}
+#| label: run-umap
+pbmc <- pbmc |>
+  RunUMAP(dims = 1:10)
+
+DimPlot(pbmc, reduction = "umap", label = TRUE)
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Reductions (pbmc[["umap"]] / pbmc@reductions$umap):** RunUMAP() takes the first 10 PCs from pbmc[["pca"]] as input and adds a new DimReduc object named umap to pbmc@reductions containing the 2D cell coordinates (UMAP_1, UMAP_2) for visualization. Expression layers in pbmc[["RNA"]] remain untouched.
+
+## 10. Finding Differentially Expressed Features (Cluster Biomarkers)
+
+```{r}
+#| label: find-markers
+cluster2.markers <- pbmc |>
+  FindMarkers(ident.1 = 2)
+head(cluster2.markers, n = 5)
+
+cluster5.markers <- pbmc |>
+  FindMarkers(ident.1 = 5, ident.2 = c(0, 3))
+head(cluster5.markers, n = 5)
+
+pbmc.markers <- pbmc |>
+  FindAllMarkers(only.pos = TRUE)
+
+pbmc.markers |>
+  group_by(cluster) |>
+  dplyr::filter(avg_log2FC > 1) |>
+  head(10)
+
+cluster0.markers <- pbmc |>
+  FindMarkers(ident.1 = 0, logfc.threshold = 0.25, test.use = "roc", only.pos = TRUE)
+```
+
+```{r}
+#| label: marker-plots
+VlnPlot(pbmc, features = c("MS4A1", "CD79A"))
+VlnPlot(pbmc, features = c("NKG7", "PF4"), layer = "counts", log = TRUE)
+
+FeaturePlot(
+  pbmc,
+  features = c("MS4A1", "GNLY", "CD3E", "CD14", "FCER1A", "FCGR3A", "LYZ", "PPBP", "CD8A")
+)
+```
+
+```{r}
+#| label: marker-heatmap
+top10 <- pbmc.markers |>
+  group_by(cluster) |>
+  dplyr::filter(avg_log2FC > 1) |>
+  slice_head(n = 10) |>
+  ungroup()
+
+DoHeatmap(pbmc, features = top10$gene) + NoLegend()
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **No slots or layers modified:** FindMarkers() and FindAllMarkers() read the log-normalized data layer in pbmc[["RNA"]]$data grouped by Idents(pbmc), returning external data.frame tables (cluster2.markers, pbmc.markers). DoHeatmap() reads the scale.data layer for visualization without altering pbmc.
+
+## 11. Assigning Cell Type Identity to Clusters
+
+```{r}
+#| label: assign-cell-types
+library(ggplot2)
+
+new.cluster.ids <- c(
+  "Naive CD4 T", "CD14+ Mono", "Memory CD4 T", "B",
+  "CD8 T", "FCGR3A+ Mono", "NK", "DC", "Platelet"
+)
+names(new.cluster.ids) <- levels(pbmc)
+
+pbmc <- pbmc |>
+  RenameIdents(new.cluster.ids)
+
+pbmc[["cell_type"]] <- Idents(pbmc)
+
+DimPlot(pbmc, reduction = "umap", label = TRUE, label.size = 4.5) +
+  xlab("UMAP 1") +
+  ylab("UMAP 2") +
+  theme(axis.title = element_text(size = 18), legend.text = element_text(size = 18)) +
+  guides(colour = guide_legend(override.aes = list(size = 10)))
+```
+
+**Changes in the pbmc object (Seurat v5):**
+
+* **Active Identities (Idents(pbmc)):** RenameIdents() replaces the numeric cluster factor levels (0–8) with biological cell type names (Naive CD4 T, CD14+ Mono, etc.).
+* **Metadata (pbmc@meta.data):** Storing Idents(pbmc) into pbmc[["cell_type"]] preserves the final cell type annotations as a permanent column in pbmc@meta.data, while all expression layers (counts, data, scale.data) and reductions (pca, umap) remain unchanged.
+
+## Session Info
+
+```{r}
+#| label: session-info
+sessionInfo()
+```
