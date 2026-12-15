@@ -1,0 +1,24 @@
+project:
+  type: website
+  output-dir: docs
+  resources:
+    - .nojekyll
+
+website:
+  title: "PBMC 3k Seurat tutorial"
+  navbar:
+    left:
+      - href: index.qmd
+        text: Home
+      - href: pbmc3k.qmd
+        text: PBMC 3k Tutorial
+
+
+format:
+  html:
+    theme:
+      - cosmo
+    toc: true
+
+
+
